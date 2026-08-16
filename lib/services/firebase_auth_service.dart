@@ -28,8 +28,15 @@ class AuthException implements Exception {
 /// and error changes directly via `Provider`/`Consumer` without a separate
 /// state-management layer duplicating this state.
 class FirebaseAuthService extends ChangeNotifier {
-  final fb.FirebaseAuth _firebaseAuth;
-  final GoogleSignIn _googleSignIn;
+  fb.FirebaseAuth? _firebaseAuth;
+  GoogleSignIn? _googleSignIn;
+
+  /// Set when Firebase itself couldn't be reached during construction (e.g.
+  /// `firebase_options.dart` still holds placeholder values). All auth
+  /// actions short-circuit with this message instead of touching a null
+  /// Firebase client, so a misconfigured project degrades to "auth is
+  /// unavailable" rather than crashing the whole app at startup.
+  String? _initError;
 
   StreamSubscription<fb.User?>? _authStateSubscription;
 
@@ -37,14 +44,19 @@ class FirebaseAuthService extends ChangeNotifier {
   bool _isLoading = false;
   String? _errorMessage;
 
-  FirebaseAuthService({
-    fb.FirebaseAuth? firebaseAuth,
-    GoogleSignIn? googleSignIn,
-  }) : _firebaseAuth = firebaseAuth ?? fb.FirebaseAuth.instance,
-       _googleSignIn = googleSignIn ?? GoogleSignIn(scopes: const ['email']) {
-    _authStateSubscription = _firebaseAuth.authStateChanges().listen(
-      _onAuthStateChanged,
-    );
+  FirebaseAuthService({fb.FirebaseAuth? firebaseAuth, GoogleSignIn? googleSignIn}) {
+    try {
+      _firebaseAuth = firebaseAuth ?? fb.FirebaseAuth.instance;
+      _googleSignIn = googleSignIn ?? GoogleSignIn(scopes: const ['email']);
+      _authStateSubscription = _firebaseAuth!.authStateChanges().listen(
+        _onAuthStateChanged,
+      );
+    } catch (e, st) {
+      AppLogger.error('Firebase Auth unavailable', error: e, stackTrace: st);
+      _initError =
+          'Sign-in is unavailable: Firebase is not configured for this build. '
+          'See README.md > Firebase Setup.';
+    }
   }
 
   UserModel? get currentUser => _currentUser;
@@ -95,6 +107,10 @@ class FirebaseAuthService extends ChangeNotifier {
   /// Runs [action], centralizing loading/error state management. Rethrows
   /// as [AuthException] so callers get a consistent error type.
   Future<T?> _guard<T>(Future<T> Function() action) async {
+    if (_initError != null) {
+      _setError(_initError);
+      throw AuthException(_initError!);
+    }
     _setLoading(true);
     _setError(null);
     try {
@@ -122,7 +138,7 @@ class FirebaseAuthService extends ChangeNotifier {
     required String password,
   }) {
     return _guard<UserModel?>(() async {
-      final credential = await _firebaseAuth.createUserWithEmailAndPassword(
+      final credential = await _firebaseAuth!.createUserWithEmailAndPassword(
         email: email.trim(),
         password: password,
       );
@@ -136,7 +152,7 @@ class FirebaseAuthService extends ChangeNotifier {
     required String password,
   }) {
     return _guard<UserModel?>(() async {
-      final credential = await _firebaseAuth.signInWithEmailAndPassword(
+      final credential = await _firebaseAuth!.signInWithEmailAndPassword(
         email: email.trim(),
         password: password,
       );
@@ -147,7 +163,7 @@ class FirebaseAuthService extends ChangeNotifier {
 
   Future<UserModel?> signInWithGoogle() {
     return _guard<UserModel?>(() async {
-      final googleUser = await _googleSignIn.signIn();
+      final googleUser = await _googleSignIn!.signIn();
       if (googleUser == null) {
         // User cancelled the flow — not an error, just no result.
         throw const AuthException('Sign-in was cancelled.', code: 'cancelled');
@@ -157,7 +173,7 @@ class FirebaseAuthService extends ChangeNotifier {
         accessToken: googleAuth.accessToken,
         idToken: googleAuth.idToken,
       );
-      final userCredential = await _firebaseAuth.signInWithCredential(
+      final userCredential = await _firebaseAuth!.signInWithCredential(
         credential,
       );
       final user = userCredential.user;
@@ -177,7 +193,7 @@ class FirebaseAuthService extends ChangeNotifier {
         idToken: appleCredential.identityToken,
         accessToken: appleCredential.authorizationCode,
       );
-      final userCredential = await _firebaseAuth.signInWithCredential(
+      final userCredential = await _firebaseAuth!.signInWithCredential(
         oauthCredential,
       );
       final user = userCredential.user;
@@ -197,13 +213,13 @@ class FirebaseAuthService extends ChangeNotifier {
 
   Future<void> sendPasswordResetEmail(String email) {
     return _guard(
-      () => _firebaseAuth.sendPasswordResetEmail(email: email.trim()),
+      () => _firebaseAuth!.sendPasswordResetEmail(email: email.trim()),
     );
   }
 
   Future<void> signOut() {
     return _guard<void>(() async {
-      await Future.wait([_firebaseAuth.signOut(), _googleSignIn.signOut()]);
+      await Future.wait([_firebaseAuth!.signOut(), _googleSignIn!.signOut()]);
     });
   }
 
